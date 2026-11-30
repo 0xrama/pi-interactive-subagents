@@ -3,10 +3,14 @@ import { promisify } from "node:util";
 import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import {
+  captureRex, captureRexAsync, closeRexBlock, createRexSplit, renameRexCaller,
+  readRexExitCode, rexCallerBlock, sendRexCommand, sendRexEscape,
+} from "./rex.ts";
 
 const execFileAsync = promisify(execFile);
 
-export type MuxBackend = "cmux" | "tmux" | "zellij" | "wezterm";
+export type MuxBackend = "cmux" | "tmux" | "zellij" | "wezterm" | "rex";
 
 const commandAvailability = new Map<string, boolean>();
 
@@ -43,7 +47,7 @@ function hasCommand(command: string): boolean {
 
 function muxPreference(): MuxBackend | null {
   const pref = (process.env.PI_SUBAGENT_MUX ?? "").trim().toLowerCase();
-  if (pref === "cmux" || pref === "tmux" || pref === "zellij" || pref === "wezterm") return pref;
+  if (pref === "cmux" || pref === "tmux" || pref === "zellij" || pref === "wezterm" || pref === "rex") return pref;
   return null;
 }
 
@@ -61,6 +65,10 @@ function isZellijRuntimeAvailable(): boolean {
 
 function isWezTermRuntimeAvailable(): boolean {
   return !!process.env.WEZTERM_UNIX_SOCKET && hasCommand("wezterm");
+}
+
+function isRexRuntimeAvailable(): boolean {
+  return !!process.env.REX_SERVER && !!rexCallerBlock() && hasCommand("rex");
 }
 
 export function isCmuxAvailable(): boolean {
@@ -85,11 +93,13 @@ export function getMuxBackend(): MuxBackend | null {
   if (pref === "tmux") return isTmuxRuntimeAvailable() ? "tmux" : null;
   if (pref === "zellij") return isZellijRuntimeAvailable() ? "zellij" : null;
   if (pref === "wezterm") return isWezTermRuntimeAvailable() ? "wezterm" : null;
+  if (pref === "rex") return isRexRuntimeAvailable() ? "rex" : null;
 
   if (isCmuxRuntimeAvailable()) return "cmux";
   if (isTmuxRuntimeAvailable()) return "tmux";
   if (isZellijRuntimeAvailable()) return "zellij";
   if (isWezTermRuntimeAvailable()) return "wezterm";
+  if (isRexRuntimeAvailable()) return "rex";
   return null;
 }
 
@@ -111,7 +121,8 @@ export function muxSetupHint(): string {
   if (pref === "wezterm") {
     return "Start pi inside WezTerm.";
   }
-  return "Start pi inside cmux (`cmux pi`), tmux (`tmux new -A -s pi 'pi'`), zellij (`zellij --session pi`, then run `pi`), or WezTerm.";
+  if (pref === "rex") return "Start pi inside a Rex terminal block with the rex CLI on PATH.";
+  return "Start pi inside cmux (`cmux pi`), tmux (`tmux new -A -s pi 'pi'`), zellij (`zellij --session pi`, then run `pi`), WezTerm, or Rex.";
 }
 
 function requireMuxBackend(): MuxBackend {
@@ -823,6 +834,8 @@ export function createSurfaceSplit(
     return createCmuxSplitSurface(name, direction, fromSurface).surface;
   }
 
+  if (backend === "rex") return createRexSplit(name, direction, fromSurface);
+
   if (backend === "tmux") {
     const args = ["split-window", "-d"];
     if (direction === "left" || direction === "right") {
@@ -941,6 +954,11 @@ export function renameCurrentTab(title: string): void {
     return;
   }
 
+  if (backend === "rex") {
+    renameRexCaller(title);
+    return;
+  }
+
   // zellij: rename the agent's own pane, not the whole tab. In multi-pane layouts,
   // rename-tab clobbers the user's tab title whenever a subagent starts or /plan runs.
   // Closes #21.
@@ -996,6 +1014,9 @@ export function renameWorkspace(title: string): void {
     return;
   }
 
+  // Rex labels the agent's own block; leave the user's session label alone.
+  if (backend === "rex") return;
+
   // Skip session rename for zellij. rename-session renames the socket file
   // but the ZELLIJ_SESSION_NAME env var in the parent process keeps the old
   // name, so all subsequent `zellij action ...` CLI calls fail with
@@ -1033,6 +1054,11 @@ export function sendCommand(surface: string, command: string): void {
     return;
   }
 
+  if (backend === "rex") {
+    sendRexCommand(surface, command);
+    return;
+  }
+
   zellijActionSync(["write-chars", command], surface);
   zellijActionSync(["write", "13"], surface);
 }
@@ -1060,6 +1086,11 @@ export function sendEscape(surface: string): void {
     return;
   }
 
+  if (backend === "rex") {
+    sendRexEscape(surface);
+    return;
+  }
+
   zellijActionSync(["write", "27"], surface);
 }
 
@@ -1077,8 +1108,20 @@ export function sendEscape(surface: string): void {
 export function sendLongCommand(
   surface: string,
   command: string,
-  options?: { scriptPath?: string; scriptPreamble?: string },
+  options?: LaunchScriptOptions,
 ): string {
+  const scriptPath = writeLaunchScript(command, options);
+  sendCommand(surface, `bash ${shellEscape(scriptPath)}`);
+  return scriptPath;
+}
+
+type LaunchScriptOptions = { scriptPath?: string; scriptPreamble?: string };
+
+export function launchRexScript(name: string, command: string, options: LaunchScriptOptions): string {
+  return createRexSplit(name, "right", undefined, writeLaunchScript(command, options));
+}
+
+function writeLaunchScript(command: string, options?: LaunchScriptOptions): string {
   const scriptPath =
     options?.scriptPath ??
     join(
@@ -1097,7 +1140,6 @@ export function sendLongCommand(
   writeFileSync(scriptPath, scriptParts.join("\n") + "\n", {
     mode: 0o755,
   });
-  sendCommand(surface, `bash ${shellEscape(scriptPath)}`);
   return scriptPath;
 }
 
@@ -1131,6 +1173,8 @@ export function readScreen(surface: string, lines = 50): string {
     );
     return tailLines(raw, lines);
   }
+
+  if (backend === "rex") return tailLines(captureRex(surface), lines);
 
   // Zellij 0.44+: use --pane-id flag + stdout instead of env var + temp file.
   // The ZELLIJ_PANE_ID env var doesn't reliably target other panes for dump-screen,
@@ -1177,6 +1221,8 @@ export async function readScreenAsync(surface: string, lines = 50): Promise<stri
     return tailLines(stdout, lines);
   }
 
+  if (backend === "rex") return tailLines(await captureRexAsync(surface), lines);
+
   // Zellij 0.44+: use --pane-id flag + stdout instead of env var + temp file.
   const paneId = zellijPaneId(surface);
   const { stdout } = await execFileAsync(
@@ -1212,13 +1258,18 @@ export function closeSurface(surface: string): void {
     return;
   }
 
+  if (backend === "rex") {
+    closeRexBlock(surface);
+    return;
+  }
+
   zellijActionSync(["close-pane"], surface);
 }
 
 export interface PollResult {
   /** How the subagent exited */
   reason: "done" | "ping" | "sentinel" | "error";
-  /** Shell exit code (from sentinel). 0 for file-based exits. */
+  /** Process exit code (from the mux or sentinel). 0 for file-based exits. */
   exitCode: number;
   /** Ping data if reason is "ping" */
   ping?: { name: string; message: string };
@@ -1253,8 +1304,7 @@ export const __pollForExitTest__ = { interpretExitSidecar };
 
 /**
  * Poll until the subagent exits. Checks for a `.exit` sidecar file first
- * (written by subagent_done / caller_ping), falling back to the terminal
- * sentinel for crash detection.
+ * (written by subagent_done / caller_ping), then checks for a process exit.
  */
 export async function pollForExit(
   surface: string,
@@ -1294,12 +1344,16 @@ export async function pollForExit(
       } catch {}
     }
 
-    // Slow path: read terminal screen for sentinel (crash detection)
+    // Rex launches the script as the terminal child and reports its actual exit
+    // status. Other backends run it inside a persistent shell and need the sentinel.
     try {
-      const screen = await readScreenAsync(surface, 5);
-      const match = screen.match(/__SUBAGENT_DONE_(\d+)__/);
-      if (match) {
-        return { reason: "sentinel", exitCode: parseInt(match[1], 10) };
+      if (getMuxBackend() === "rex") {
+        const exitCode = await readRexExitCode(surface);
+        if (exitCode !== null) return { reason: "sentinel", exitCode };
+      } else {
+        const screen = await readScreenAsync(surface, 5);
+        const match = screen.match(/__SUBAGENT_DONE_(\d+)__/);
+        if (match) return { reason: "sentinel", exitCode: parseInt(match[1], 10) };
       }
     } catch {
       // Surface may have been destroyed — check if .exit file appeared in the meantime

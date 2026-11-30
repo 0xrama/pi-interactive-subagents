@@ -89,7 +89,7 @@ export function getAvailableBackends(): MuxBackend[] {
   const backends: MuxBackend[] = [];
   const orig = process.env.PI_SUBAGENT_MUX;
 
-  for (const backend of ["cmux", "tmux", "zellij"] as MuxBackend[]) {
+  for (const backend of ["cmux", "tmux", "zellij", "rex"] as MuxBackend[]) {
     process.env.PI_SUBAGENT_MUX = backend;
     try {
       if (getMuxBackend() === backend) backends.push(backend);
@@ -126,6 +126,11 @@ export function focusSurface(backend: MuxBackend, surface: string): void {
     return;
   }
 
+  if (backend === "rex") {
+    execFileSync("rex", ["focus", surface], { encoding: "utf8" });
+    return;
+  }
+
   throw new Error(`Focus helpers are not implemented for ${backend}`);
 }
 
@@ -145,6 +150,12 @@ export function getFocusedSurface(backend: MuxBackend): string | null {
     } catch {
       return null;
     }
+  }
+
+  if (backend === "rex") {
+    const { window_id } = JSON.parse(execFileSync("rex", ["whoami", "--json"], { encoding: "utf8" }));
+    const output = execFileSync("rex", ["window", "inspect", window_id, "--json"], { encoding: "utf8" });
+    return JSON.parse(output).focused_block_id ?? null;
   }
 
   throw new Error(`Focus helpers are not implemented for ${backend}`);

@@ -1,5 +1,7 @@
 # pi-interactive-subagents
 
+This is a personal fork of [HazAT/pi-interactive-subagents](https://github.com/HazAT/pi-interactive-subagents), created to add support for [Superlogical’s Rex terminal and Rex Server](https://www.superlogical.com/rex/docs/installation). Subagents launch in labeled Rex splits without stealing focus, and Rex Server reports their exit status directly. The original multiplexer backends remain supported.
+
 Async subagents for [pi](https://github.com/badlogic/pi-mono) — spawn, orchestrate, and manage sub-agent sessions in multiplexer panes. **Fully non-blocking** — the main agent keeps working while subagents run in the background.
 
 https://github.com/user-attachments/assets/30adb156-cfb4-4c47-84ca-dd4aa80cba9f
@@ -25,9 +27,14 @@ subagent({ name: "Scout: DB", agent: "scout", task: "Map database schema" });
 
 ## Install
 
+Clone this fork with an authenticated GitHub CLI, then install it as a local Pi package:
+
 ```bash
-pi install git:github.com/HazAT/pi-interactive-subagents
+gh repo clone 0xrama/pi-interactive-subagents
+pi install "$(pwd)/pi-interactive-subagents"
 ```
+
+If the upstream package is already installed, disable or remove it before enabling this fork so Pi doesn’t load both copies.
 
 Supported multiplexers:
 
@@ -35,6 +42,7 @@ Supported multiplexers:
 - [tmux](https://github.com/tmux/tmux)
 - [zellij](https://zellij.dev)
 - [WezTerm](https://wezfurlong.org/wezterm/) (terminal emulator with built-in multiplexing)
+- [Rex](https://www.superlogical.com/rex/docs/installation) (tested with Rex Server `0.1.0-preview.25`)
 
 Start pi inside one of them:
 
@@ -45,10 +53,12 @@ tmux new -A -s pi 'pi'
 # or
 zellij --session pi   # then run: pi
 # or
-# just run pi inside WezTerm — no wrapper needed
+# just run pi inside WezTerm or a Rex terminal block — no wrapper needed
 ```
 
-Optional: set `PI_SUBAGENT_MUX=cmux|tmux|zellij|wezterm` to force a specific backend.
+Optional: set `PI_SUBAGENT_MUX=cmux|tmux|zellij|wezterm|rex` to force a specific backend.
+
+For Rex, run Pi **inside a terminal block** on the Rex server where Pi and its session files live, with `rex` on `PATH`. When the Rex app is connected to a remote Rex Server, install Pi and this extension on that server. The extension uses `REX_SERVER` and `REX_BLOCK` from the block environment; it does not start a server or use a local Pi process to launch a child on a different machine.
 
 If your shell startup is slow and subagent commands sometimes get dropped before the prompt is ready, set `PI_SUBAGENT_SHELL_READY_DELAY_MS` to a higher value (defaults to `500`):
 
@@ -56,7 +66,7 @@ If your shell startup is slow and subagent commands sometimes get dropped before
 export PI_SUBAGENT_SHELL_READY_DELAY_MS=2500
 ```
 
-Subagent panes are created without stealing keyboard focus (cmux, tmux). Launch commands target child surfaces by explicit ID, so focus and command delivery are independent. Note: the `interactive` option controls parent status notifications, not terminal focus.
+Subagent panes are created without stealing keyboard focus (cmux, tmux, Rex). Rex starts the launch script directly, so the shell-readiness delay does not apply. Launch commands target child surfaces by explicit ID, so focus and command delivery are independent. Note: the `interactive` option controls parent status notifications, not terminal focus.
 
 ## What's Included
 
@@ -472,6 +482,7 @@ Every sub-agent session displays a compact tools widget showing available and de
   - [tmux](https://github.com/tmux/tmux)
   - [zellij](https://zellij.dev)
   - [WezTerm](https://wezfurlong.org/wezterm/)
+  - [Rex](https://www.superlogical.com/rex/docs/installation)
 
 ```bash
 cmux pi
@@ -480,13 +491,13 @@ tmux new -A -s pi 'pi'
 # or
 zellij --session pi   # then run: pi
 # or
-# just run pi inside WezTerm
+# just run pi inside WezTerm or Rex
 ```
 
 Optional backend override:
 
 ```bash
-export PI_SUBAGENT_MUX=cmux   # or tmux, zellij, wezterm
+export PI_SUBAGENT_MUX=cmux   # or tmux, zellij, wezterm, rex
 ```
 
 ---

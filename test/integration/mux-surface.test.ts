@@ -9,10 +9,13 @@
  *   cmux bash -c 'npm run test:integration'
  *   tmux new 'npm run test:integration'
  *   zellij --session pi  # then run: npm run test:integration
+ *   In Rex: node --test test/integration/mux-surface.test.ts
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { launchRexScript, pollForExit } from "../../pi-extension/subagents/cmux.ts";
 import {
   getAvailableBackends,
   setBackend,
@@ -45,7 +48,7 @@ const FOCUS_TEST_SHELL_READY_DELAY_MS = Number(process.env.PI_SUBAGENT_SHELL_REA
 
 if (backends.length === 0) {
   console.log("⚠️  No mux backend available — skipping mux-surface integration tests");
-  console.log("   Run inside cmux or tmux to enable these tests.");
+  console.log("   Run inside cmux, tmux, zellij, or Rex to enable these tests.");
 }
 
 for (const backend of backends) {
@@ -97,6 +100,20 @@ for (const backend of backends) {
       ]);
       assert.equal(getFocusedSurface(backend), anchor);
     });
+
+    if (backend === "rex") {
+      it("runs a launch script directly and retains output after exit", async () => {
+        const focus = getFocusedSurface(backend);
+        const surface = launchRexScript("direct-launch", 'echo "$REX_BLOCK"; exit 7', {
+          scriptPath: join(env.dir, "launch script.sh"),
+        });
+        env.surfaces.push(surface);
+        const result = await pollForExit(surface, AbortSignal.timeout(10_000), { interval: 100 });
+        assert.equal(result.exitCode, 7);
+        assert.equal(getFocusedSurface(backend), focus);
+        assert.match(readScreen(surface), new RegExp(surface));
+      });
+    }
 
     it("creates a surface, sends a command, reads output, and closes it", async () => {
       const surface = createTrackedSurface(env, "echo-test");
